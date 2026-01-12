@@ -19,6 +19,34 @@ class BenchmarkResult(TypedDict):
     avg_ttft: float
     runs: List[RunResult]
 
+class BenchmarkHooks:
+    def on_benchmark_start(self, model_name: str, prompt: str, num_runs: int) -> None:
+        pass
+
+    def on_run_start(self, run_index: int, is_warmup: bool) -> None:
+        pass
+
+    def on_first_token(self, run_index: int, elapsed_ms: float) -> None:
+        pass
+
+    def on_run_end(
+        self,
+        run_index: int,
+        is_warmup: bool,
+        result: Optional[RunResult],
+        metrics: Dict[str, Any],
+    ) -> None:
+        pass
+
+    def on_benchmark_end(self, result: Optional[BenchmarkResult]) -> None:
+        pass
+
+    def on_error(self, run_index: int, is_warmup: bool, error: Exception) -> None:
+        pass
+
+
+DEFAULT_HOOKS = BenchmarkHooks()
+
 def wait_for_service(url: str = OLLAMA_URL, timeout: int = 60) -> bool:
     print(f"Waiting for Ollama service at {url}...")
     start_time = time.time()
@@ -34,7 +62,13 @@ def wait_for_service(url: str = OLLAMA_URL, timeout: int = 60) -> bool:
     return False
 
 
-def benchmark(model_name: str, prompt: str, num_runs: int = 3, url: str = OLLAMA_URL) -> Optional[BenchmarkResult]:
+def benchmark(
+    model_name: str,
+    prompt: str,
+    num_runs: int = 3,
+    url: str = OLLAMA_URL,
+    hooks: BenchmarkHooks = DEFAULT_HOOKS,
+) -> Optional[BenchmarkResult]:
     generate_url = f"{url}/api/generate"
     data: Dict[str, Any] = {
         "model": model_name,
@@ -48,6 +82,7 @@ def benchmark(model_name: str, prompt: str, num_runs: int = 3, url: str = OLLAMA
 
     print(f"--- Benchmarking {model_name} ---")
     print(f"Prompt length: {len(prompt)} chars")
+    hooks.on_benchmark_start(model_name, prompt, num_runs)
 
     results: List[RunResult] = []
 
@@ -55,6 +90,7 @@ def benchmark(model_name: str, prompt: str, num_runs: int = 3, url: str = OLLAMA
         is_warmup = i == 0
         run_type = "WARMUP" if is_warmup else f"RUN {i}"
         print(f"[{run_type}] Starting...")
+        hooks.on_run_start(i, is_warmup)
 
         start_time = time.time()
         first_token_time = None
@@ -67,6 +103,9 @@ def benchmark(model_name: str, prompt: str, num_runs: int = 3, url: str = OLLAMA
                         body = json.loads(line)
                         if not first_token_time:
                             first_token_time = time.time()
+                            hooks.on_first_token(
+                                i, (first_token_time - start_time) * 1000.0
+                            )
 
                         if body.get("done"):
                             # Ollama returns accurate stats in the final response
@@ -89,6 +128,17 @@ def benchmark(model_name: str, prompt: str, num_runs: int = 3, url: str = OLLAMA
                                 else 0.0
                             )
 
+                            wall_clock_ms = (time.time() - start_time) * 1000.0
+                            metrics = {
+                                "wall_clock_ms": float(wall_clock_ms),
+                                "ttft_wall_ms": float(
+                                    (first_token_time - start_time) * 1000.0
+                                )
+                                if first_token_time
+                                else None,
+                                "http_status": getattr(r, "status_code", None),
+                            }
+
                             if not is_warmup:
                                 result: RunResult = {
                                     "ttft_ms": float(ttft_ms),
@@ -100,9 +150,19 @@ def benchmark(model_name: str, prompt: str, num_runs: int = 3, url: str = OLLAMA
                                 print(
                                     f"  -> TTFT: {ttft_ms:.2f} ms | Speed: {tps:.2f} t/s"
                                 )
+                                hooks.on_run_end(i, is_warmup, result, metrics)
+                            else:
+                                warmup_result: RunResult = {
+                                    "ttft_ms": float(ttft_ms),
+                                    "tps": float(tps),
+                                    "eval_count": int(eval_count),
+                                    "prompt_eval_count": int(prompt_eval_count),
+                                }
+                                hooks.on_run_end(i, is_warmup, warmup_result, metrics)
 
         except Exception as e:
             print(f"Error: {e}")
+            hooks.on_error(i, is_warmup, e)
             continue
 
     if results:
@@ -116,9 +176,11 @@ def benchmark(model_name: str, prompt: str, num_runs: int = 3, url: str = OLLAMA
             "avg_ttft": avg_ttft,
             "runs": results
         }
+        hooks.on_benchmark_end(final_result)
         return final_result
     else:
         print("\nNo successful runs.")
+        hooks.on_benchmark_end(None)
         return None
 
 

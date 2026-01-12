@@ -10,3 +10,4 @@ log/
 results/
 output.log
 error.log
+tmp/
