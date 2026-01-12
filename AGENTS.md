@@ -45,4 +45,5 @@ Run LLM (8b, 70b, 120b, Q8 quantization) on Ollama Cpp using distributed mode.
     - **Bug Fix**: Allow SSH agent/known keys fallback when the configured key path is missing.
     - Added `scripts/run_parallel_benchmarks.sh` to run GPU 1/2/4 benchmarks in parallel and log outputs.
     - Added `.gitignore` for local env, caches, logs, and results.
+    - Added `README.md` with setup and run instructions.
   

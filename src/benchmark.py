@@ -3,12 +3,23 @@ import json
 import requests
 import argparse
 import sys
+from typing import List, Dict, Any, Optional, TypedDict
 
 # Configuration
-OLLAMA_URL = "http://localhost:11434"
+OLLAMA_URL: str = "http://localhost:11434"
 
+class RunResult(TypedDict):
+    ttft_ms: float
+    tps: float
+    eval_count: int
+    prompt_eval_count: int
 
-def wait_for_service(url=OLLAMA_URL, timeout=60):
+class BenchmarkResult(TypedDict):
+    avg_tps: float
+    avg_ttft: float
+    runs: List[RunResult]
+
+def wait_for_service(url: str = OLLAMA_URL, timeout: int = 60) -> bool:
     print(f"Waiting for Ollama service at {url}...")
     start_time = time.time()
     while time.time() - start_time < timeout:
@@ -23,9 +34,9 @@ def wait_for_service(url=OLLAMA_URL, timeout=60):
     return False
 
 
-def benchmark(model_name, prompt, num_runs=3, url=OLLAMA_URL):
+def benchmark(model_name: str, prompt: str, num_runs: int = 3, url: str = OLLAMA_URL) -> Optional[BenchmarkResult]:
     generate_url = f"{url}/api/generate"
-    data = {
+    data: Dict[str, Any] = {
         "model": model_name,
         "prompt": prompt,
         "stream": True,
@@ -38,7 +49,7 @@ def benchmark(model_name, prompt, num_runs=3, url=OLLAMA_URL):
     print(f"--- Benchmarking {model_name} ---")
     print(f"Prompt length: {len(prompt)} chars")
 
-    results = []
+    results: List[RunResult] = []
 
     for i in range(num_runs + 1):
         is_warmup = i == 0
@@ -47,8 +58,7 @@ def benchmark(model_name, prompt, num_runs=3, url=OLLAMA_URL):
 
         start_time = time.time()
         first_token_time = None
-        token_count = 0
-
+        
         try:
             with requests.post(generate_url, json=data, stream=True) as r:
                 r.raise_for_status()
@@ -57,9 +67,6 @@ def benchmark(model_name, prompt, num_runs=3, url=OLLAMA_URL):
                         body = json.loads(line)
                         if not first_token_time:
                             first_token_time = time.time()
-
-                        if not body.get("done"):
-                            token_count += 1
 
                         if body.get("done"):
                             # Ollama returns accurate stats in the final response
@@ -74,20 +81,20 @@ def benchmark(model_name, prompt, num_runs=3, url=OLLAMA_URL):
                             ttft_ms = (
                                 (prompt_eval_duration_ns / 1_000_000)
                                 if prompt_eval_duration_ns
-                                else 0
+                                else 0.0
                             )
                             tps = (
                                 (eval_count / (eval_duration_ns / 1_000_000_000))
                                 if eval_duration_ns
-                                else 0
+                                else 0.0
                             )
 
                             if not is_warmup:
-                                result = {
-                                    "ttft_ms": ttft_ms,
-                                    "tps": tps,
-                                    "eval_count": eval_count,
-                                    "prompt_eval_count": prompt_eval_count,
+                                result: RunResult = {
+                                    "ttft_ms": float(ttft_ms),
+                                    "tps": float(tps),
+                                    "eval_count": int(eval_count),
+                                    "prompt_eval_count": int(prompt_eval_count),
                                 }
                                 results.append(result)
                                 print(
@@ -104,13 +111,18 @@ def benchmark(model_name, prompt, num_runs=3, url=OLLAMA_URL):
         print(f"\n>>> FINAL RESULTS ({num_runs} runs) <<<")
         print(f"Avg Tokens/Sec: {avg_tps:.2f}")
         print(f"Avg TTFT:       {avg_ttft:.2f} ms")
-        return {"avg_tps": avg_tps, "avg_ttft": avg_ttft, "runs": results}
+        final_result: BenchmarkResult = {
+            "avg_tps": avg_tps,
+            "avg_ttft": avg_ttft,
+            "runs": results
+        }
+        return final_result
     else:
         print("\nNo successful runs.")
         return None
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--model", type=str, default="llama3", help="Model name to benchmark"

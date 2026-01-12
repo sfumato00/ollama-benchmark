@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import time
+from typing import Optional, Dict, Any, List, Tuple, cast
 
 import paramiko
 import runpod
@@ -11,40 +12,42 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Configuration
-API_KEY = os.environ.get("RUNPOD_API_KEY")
+API_KEY: Optional[str] = os.environ.get("RUNPOD_API_KEY")
 
-ssh_key_path_env = os.environ.get("RUNPOD_SSH_KEY_PATH")
-SSH_KEY_PATH = os.path.expanduser(ssh_key_path_env) if ssh_key_path_env else None
+ssh_key_path_env: Optional[str] = os.environ.get("RUNPOD_SSH_KEY_PATH")
+SSH_KEY_PATH: Optional[str] = os.path.expanduser(ssh_key_path_env) if ssh_key_path_env else None
 
-GPU_TYPE_ID = os.environ.get("RUNPOD_GPU_TYPE_ID")
-GPU_TYPE_NAME = os.environ.get("RUNPOD_GPU_NAME")
-TEMPLATE_ID = os.environ.get("RUNPOD_TEMPLATE_ID")
+GPU_TYPE_ID: Optional[str] = os.environ.get("RUNPOD_GPU_TYPE_ID")
+GPU_TYPE_NAME: Optional[str] = os.environ.get("RUNPOD_GPU_NAME")
+TEMPLATE_ID: Optional[str] = os.environ.get("RUNPOD_TEMPLATE_ID")
 
 
-
-def resolve_gpu_type_id():
+def resolve_gpu_type_id() -> str:
     if GPU_TYPE_ID:
         return GPU_TYPE_ID
 
-    gpus = runpod.get_gpus()
-    matches = []
+    gpus: List[Dict[str, Any]] = runpod.get_gpus()
+    matches: List[Dict[str, Any]] = []
+    
+    target_name = GPU_TYPE_NAME or ""
+    
     for gpu in gpus:
-        display_name = gpu.get("displayName", "")
+        display_name: str = gpu.get("displayName", "")
         # print(f"Found GPU: {display_name} (id={gpu.get('id')})")
-        if display_name == GPU_TYPE_NAME or GPU_TYPE_NAME in display_name:
+        if display_name == target_name or target_name in display_name:
             matches.append(gpu)
 
     if not matches:
-        raise Exception(f"GPU type not found for name: {GPU_TYPE_NAME}")
+        raise Exception(f"GPU type not found for name: {target_name}")
 
-    def gpu_cost(gpu):
-        return gpu.get("minPrice") or gpu.get("price") or 0
+    def gpu_cost(gpu: Dict[str, Any]) -> float:
+        return float(gpu.get("minPrice") or gpu.get("price") or 0.0)
 
     matches.sort(key=gpu_cost)
-    return matches[0].get("id")
+    return str(matches[0].get("id"))
 
 
-def wait_for_pod(pod_id, timeout=600):
+def wait_for_pod(pod_id: str, timeout: int = 600) -> Tuple[Dict[str, Any], str]:
     print(f"Waiting for pod {pod_id} to be RUNNING (timeout: {timeout}s)...")
     start_time = time.time()
     while True:
@@ -52,7 +55,7 @@ def wait_for_pod(pod_id, timeout=600):
             raise Exception(f"Timeout waiting for pod {pod_id} to be ready after {timeout}s")
             
         try:
-            pod = runpod.get_pod(pod_id)
+            pod: Optional[Dict[str, Any]] = runpod.get_pod(pod_id)
         except Exception as e:
             print(f"Error polling pod status: {e}")
             time.sleep(5)
@@ -63,14 +66,14 @@ def wait_for_pod(pod_id, timeout=600):
             time.sleep(5)
             continue
 
-        status = pod.get("desiredStatus")
-        runtime = pod.get("runtime")
+        status: Optional[str] = pod.get("desiredStatus")
+        runtime: Optional[Dict[str, Any]] = pod.get("runtime")
         
         # Try top-level publicIp first
-        public_ip = pod.get("publicIp")
+        public_ip: Optional[str] = pod.get("publicIp")
         
         # Fallback: Search in runtime ports if missing from top-level
-        ports = runtime.get("ports") if runtime else None
+        ports: Optional[List[Dict[str, Any]]] = runtime.get("ports") if runtime else None
         if not public_ip and ports:
             for p in ports:
                 if p.get("isIpPublic"):
@@ -93,11 +96,11 @@ def wait_for_pod(pod_id, timeout=600):
         time.sleep(5)
 
 
-def get_ssh_connection(host, port, username="root", key_path=SSH_KEY_PATH):
+def get_ssh_connection(host: str, port: int, username: str = "root", key_path: Optional[str] = SSH_KEY_PATH) -> paramiko.SSHClient:
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 
-    key_filename = key_path if key_path and os.path.exists(key_path) else None
+    key_filename: Optional[str] = key_path if key_path and os.path.exists(key_path) else None
     if key_filename is None and key_path:
         print(f"SSH key not found at {key_path}; falling back to agent/known keys.")
 
@@ -120,7 +123,7 @@ def get_ssh_connection(host, port, username="root", key_path=SSH_KEY_PATH):
     raise Exception("Could not connect via SSH")
 
 
-def run_remote_command(client, command):
+def run_remote_command(client: paramiko.SSHClient, command: str) -> str:
     print(f"REMOTE EXEC: {command}")
     transport = client.get_transport()
     if transport is None:
@@ -129,8 +132,8 @@ def run_remote_command(client, command):
     channel = transport.open_session()
     channel.exec_command(command)
 
-    stdout_chunks = []
-    stderr_chunks = []
+    stdout_chunks: List[str] = []
+    stderr_chunks: List[str] = []
     while True:
         if channel.recv_ready():
             stdout_chunks.append(channel.recv(4096).decode())
@@ -156,7 +159,7 @@ def run_remote_command(client, command):
     return out
 
 
-def save_results(results, gpu_count):
+def save_results(results: str, gpu_count: int) -> None:
     if not os.path.exists("results"):
         os.makedirs("results")
     
@@ -169,22 +172,25 @@ def save_results(results, gpu_count):
     print(f"Results saved to {filename}")
 
 
-def upload_file(client, local_path, remote_path):
+def upload_file(client: paramiko.SSHClient, local_path: str, remote_path: str) -> None:
     sftp = client.open_sftp()
-    sftp.put(local_path, remote_path)
-    sftp.close()
+    if sftp:
+        sftp.put(local_path, remote_path)
+        sftp.close()
+    else:
+        raise Exception("Failed to open SFTP session")
 
 
-def main(gpu_count, dry_run, ssh_ip=None, ssh_port=None):
+def main(gpu_count: int, dry_run: bool, ssh_ip: Optional[str] = None, ssh_port: Optional[int] = None) -> Optional[str]:
     if not API_KEY and not (ssh_ip and ssh_port):
         print("Error: RUNPOD_API_KEY env var not set (required unless using manual SSH mode).")
-        return
+        return None
 
     if ssh_ip and ssh_port:
         print(f"Manual Mode: Connecting to existing pod at {ssh_ip}:{ssh_port}")
         # Skip provisioning
-        public_ip = ssh_ip
-        port = int(ssh_port)
+        public_ip: str = ssh_ip
+        port: int = int(ssh_port)
         
         try:
             # 4. Connect
@@ -215,7 +221,6 @@ def main(gpu_count, dry_run, ssh_ip=None, ssh_port=None):
         except Exception as e:
             print(f"Manual Process failed: {e}")
             raise e
-        return
 
     # Automatic Mode
     runpod.api_key = API_KEY
@@ -223,15 +228,15 @@ def main(gpu_count, dry_run, ssh_ip=None, ssh_port=None):
 
     print(f"Deploying {gpu_count}x {gpu_type_id}...")
     if dry_run:
-        gpus = runpod.get_gpus()
-        gpu = next((g for g in gpus if g.get("id") == gpu_type_id), None)
+        gpus: List[Dict[str, Any]] = runpod.get_gpus()
+        gpu: Optional[Dict[str, Any]] = next((g for g in gpus if g.get("id") == gpu_type_id), None)
         if gpu:
             price = gpu.get("minPrice") or gpu.get("price")
             name = gpu.get("displayName") or gpu.get("name") or gpu_type_id
             print(f"Dry run: {name} (id={gpu_type_id}, price={price})")
         else:
             print(f"Dry run: GPU id resolved to {gpu_type_id}")
-        return
+        return None
 
     # 1. Create Pod
     # Note: finding the exact GPU ID programmatically is complex in runpod SDK
@@ -251,15 +256,17 @@ def main(gpu_count, dry_run, ssh_ip=None, ssh_port=None):
         volume_in_gb=0,  # ephemeral
     )
 
-    pod_id = pod["id"]
+    pod_id: str = pod["id"]
     try:
         # 2. Wait for Start
         running_pod, public_ip = wait_for_pod(pod_id)
 
         # 3. Get SSH Details
         # runpod exposes port 22 on a random public port
-        ssh_port = None
-        for port_mapping in running_pod["runtime"]["ports"]:
+        ssh_port: Optional[int] = None
+        ports = running_pod["runtime"]["ports"]
+        
+        for port_mapping in ports:
             if port_mapping["privatePort"] == 22:
                 ssh_port = port_mapping["publicPort"]
                 # If we found a specific IP for this port mapping, use it
